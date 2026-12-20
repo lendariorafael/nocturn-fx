@@ -1,5 +1,5 @@
 #include "DSP.h"
-#include "Artwork.h"
+#include "PhotoAssets.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 
 static const std::array<const char*,24> names={
@@ -79,19 +79,36 @@ class DialStyle final : public juce::LookAndFeel_V4 {
 public:
     juce::Colour accent=juce::Colour(0xffffbf70);
     void drawRotarySlider(juce::Graphics& g,int x,int y,int w,int h,float pos,float start,float end,juce::Slider&) override {
-        auto r=juce::Rectangle<float>(float(x),float(y),float(w),float(h)).reduced(8);
-        float d=std::min(r.getWidth(),r.getHeight());r=juce::Rectangle<float>(d,d).withCentre(r.getCentre());
+        auto bounds=juce::Rectangle<float>(float(x),float(y),float(w),float(h)).reduced(8);
+        float d=std::min(bounds.getWidth(),bounds.getHeight());
+        if(d<16)return;
+        auto r=juce::Rectangle<float>(d,d).withCentre(bounds.getCentre());
         auto c=r.getCentre();float radius=d*.5f,angle=start+pos*(end-start);
         juce::Path track,arc;
         track.addCentredArc(c.x,c.y,radius,radius,0,start,end,true);
         arc.addCentredArc(c.x,c.y,radius,radius,0,start,angle,true);
-        g.setColour(juce::Colour(0xff514559));g.strokePath(track,juce::PathStrokeType(3,juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
-        g.setColour(accent);g.strokePath(arc,juce::PathStrokeType(3,juce::PathStrokeType::curved,juce::PathStrokeType::rounded));
-        auto face=r.reduced(6);
-        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff635669),face.getTopLeft(),juce::Colour(0xff18131d),face.getBottomRight(),false));
-        g.fillEllipse(face);g.setColour(juce::Colour(0xff74627a));g.drawEllipse(face,1);
-        juce::Path needle;needle.addRoundedRectangle(-1.3f,-radius+10,2.6f,11,1.2f);
-        g.setColour(juce::Colour(0xfff5e8ff));g.fillPath(needle,juce::AffineTransform::rotation(angle).translated(c.x,c.y));
+        auto stroke=juce::PathStrokeType(3,juce::PathStrokeType::curved,juce::PathStrokeType::rounded);
+        g.setColour(juce::Colour(0xff54475b));g.strokePath(track,stroke);
+        g.setColour(accent);g.strokePath(arc,stroke);
+        auto bezel=r.reduced(6);
+        g.setColour(juce::Colours::black.withAlpha(.65f));g.fillEllipse(bezel.translated(0,3));
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xffa69baa),bezel.getTopLeft(),juce::Colour(0xff24202a),bezel.getBottomRight(),false));
+        g.fillEllipse(bezel);
+        float pi=juce::MathConstants<float>::pi;
+        for(int i=0;i<72;++i) {
+            float a=2*pi*float(i)/72, sx=std::sin(a), sy=-std::cos(a);
+            float outer=radius-7,inner=radius-12;
+            g.setColour(juce::Colours::black.withAlpha(.48f));
+            g.drawLine(c.x+sx*inner,c.y+sy*inner,c.x+sx*outer,c.y+sy*outer,.8f);
+        }
+        auto face=r.reduced(13);
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff645968),face.getTopLeft(),juce::Colour(0xff211b27),face.getBottomRight(),false));
+        g.fillEllipse(face);g.setColour(juce::Colour(0xff84768a));g.drawEllipse(face,1);
+        auto inner=face.reduced(3);
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff4b4050),inner.getCentreX(),inner.getY(),juce::Colour(0xff211a26),inner.getCentreX(),inner.getBottom(),false));
+        g.fillEllipse(inner);
+        juce::Path needle;needle.addRoundedRectangle(-1.7f,-radius+16,3.4f,std::max(5.0f,radius*.25f),1.4f);
+        g.setColour(accent);g.fillPath(needle,juce::AffineTransform::rotation(angle).translated(c.x,c.y));
     }
 };
 class NocturnEditor final : public juce::AudioProcessorEditor, private juce::Timer, private juce::ListBoxModel {
@@ -106,7 +123,7 @@ class NocturnEditor final : public juce::AudioProcessorEditor, private juce::Tim
     juce::ToggleButton bypass{"Bypass"};
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> chordAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
-    std::unique_ptr<juce::Drawable> art;
+    juce::Image photo;
     int current=-1;
     bool updating=false;
     juce::Rectangle<int> stage;
@@ -114,12 +131,14 @@ class NocturnEditor final : public juce::AudioProcessorEditor, private juce::Tim
     void paintListBoxItem(int row,juce::Graphics& g,int w,int h,bool selected) override {
         auto c=tint(row);
         if(selected){g.setColour(c.withAlpha(.18f));g.fillRoundedRectangle(2,2,float(w-4),float(h-4),7);}
-        g.setColour(c);g.fillRoundedRectangle(9,12,4,float(h-24),2);
+        auto thumb=juce::ImageCache::getFromMemory(NocturnAssets::data[row],NocturnAssets::sizes[row]);
+        if(thumb.isValid())g.drawImageWithin(thumb,7,6,47,h-12,juce::RectanglePlacement::fillDestination);
+        g.setColour(c);g.fillRoundedRectangle(7,float(h-7),47,2,1);
         g.setColour(selected?juce::Colours::white:juce::Colour(0xffd7cddd));
         g.setFont(juce::Font(juce::FontOptions(13.0f).withStyle("Bold")));
-        g.drawText(names[size_t(row)],21,3,w-24,23,juce::Justification::centredLeft,true);
+        g.drawText(names[size_t(row)],61,3,w-65,23,juce::Justification::centredLeft,true);
         g.setColour(juce::Colour(0xffa99bb3));g.setFont(juce::Font(juce::FontOptions(10.5f)));
-        g.drawText(aliases[size_t(row)],21,25,w-24,15,juce::Justification::centredLeft,true);
+        g.drawText(aliases[size_t(row)],61,25,w-65,15,juce::Justification::centredLeft,true);
     }
     void setParam(const char* id,float value) {
         if(auto* p=proc.state.getParameter(id)){p->beginChangeGesture();p->setValueNotifyingHost(p->convertTo0to1(value));p->endChangeGesture();}
@@ -141,7 +160,7 @@ class NocturnEditor final : public juce::AudioProcessorEditor, private juce::Tim
     void refresh(int row) {
         if(row<0||row>=24||row==current)return;
         current=row;style.accent=tint(row);
-        if(auto xml=juce::parseXML(NocturnArt::images[row]))art=juce::Drawable::createFromSVG(*xml);
+        photo=juce::ImageCache::getFromMemory(NocturnAssets::data[row],NocturnAssets::sizes[row]);
         updating=true;list.selectRow(row);updating=false;
         for(auto& s:sliders)s.repaint();
         repaint();
@@ -206,7 +225,17 @@ public:
         g.setGradientFill(juce::ColourGradient(c.darker(2.0f),area.getCentre(),dark,area.getBottomRight(),true));
         g.fillRoundedRectangle(area,12);
         g.setColour(c.withAlpha(.45f));g.drawRoundedRectangle(area.reduced(.7f),12,1);
-        if(art)art->drawWithin(g,area.reduced(8),juce::RectanglePlacement::centred,1);
+        {
+            juce::Graphics::ScopedSaveState saved(g);
+            juce::Path clip;clip.addRoundedRectangle(area,12);g.reduceClipRegion(clip);
+            if(photo.isValid()) {
+                g.setOpacity(.34f);
+                g.drawImageWithin(photo,stage.getX(),stage.getY(),stage.getWidth(),stage.getHeight(),juce::RectanglePlacement::fillDestination);
+                g.setOpacity(1);
+                g.setColour(juce::Colour(0xff100d15).withAlpha(.48f));g.fillRect(stage);
+                g.drawImageWithin(photo,stage.getX()+8,stage.getY()+8,stage.getWidth()-16,stage.getHeight()-16,juce::RectanglePlacement::centred);
+            }
+        }
         g.setColour(c);g.setFont(juce::Font(juce::FontOptions(10.0f).withStyle("Bold")));
         g.drawText("FX "+juce::String(std::max(0,current)+1).paddedLeft('0',2)+" / 24",stage.getRight()-83,stage.getBottom()-22,74,16,juce::Justification::centredRight);
         g.setColour(juce::Colour(0xffaf9cbb));g.drawText("CONTROLES DO EFEITO",left,stage.getBottom()+4,220,20,juce::Justification::centredLeft);

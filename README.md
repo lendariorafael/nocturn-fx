@@ -1,5 +1,7 @@
 # NOCTURN FX
 
+A versão 0.2 apresenta fotografias reais por preset, miniaturas e controlos com acabamento metálico. Os créditos e as licenças estão em [ASSET_CREDITS.md](ASSET_CREDITS.md) e no ZIP de download.
+
 Plugin de efeitos de áudio com 24 presets, interface colorida e processamento estéreo. A versão nativa usa JUCE e C++.
 
 ## Baixar para Windows
