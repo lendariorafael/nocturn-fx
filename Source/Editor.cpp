@@ -97,7 +97,7 @@ void ArtworkView::paint (juce::Graphics& g)
     g.setGradientFill (juce::ColourGradient (bg.withAlpha (.88f),0,h,
                                              bg.withAlpha (.04f),0,h*.15f,false));
     g.fillRect (bounds);
-    g.setGradientFill (juce::ColourGradient (bg.withAlpha (.58f),0,0,bg.withAlpha (0),w*.6f,0,false));
+    g.setGradientFill (juce::ColourGradient (bg.withAlpha (.58f),0,0,bg.withAlpha (0.f),w*.6f,0,false));
     g.fillRect (bounds);
     g.setColour (bg.withAlpha (.76f)); g.fillRoundedRectangle (12,12,98,23,6);
     g.setColour (accent); g.setFont (font(10,true));
