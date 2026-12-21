@@ -1,5 +1,9 @@
 # Créditos das fotografias
 
+A versão 0.3 usa as fotografias indicadas em [Assets/preset-artwork.json](Assets/preset-artwork.json). O build cria versões recortadas e ajustadas em cor, acompanhadas de créditos e licenças em CREDITS.md. As fotografias adaptadas são distribuídas sob as respetivas licenças.
+
+## Fotografias da versão 0.2
+
 As fotografias abaixo são usadas na interface do NOCTURN FX. Foram redimensionadas e convertidas para JPEG. A interface também pode recortar as imagens nas miniaturas. As versões adaptadas das fotografias CC BY-SA são disponibilizadas sob a licença indicada em cada linha. As licenças referem-se às fotografias.
 
 | Ficheiro | Autor | Origem | Licença |

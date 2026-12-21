@@ -1,37 +1,29 @@
 # NOCTURN FX
 
-A versão 0.2 apresenta fotografias reais por preset, miniaturas e controlos com acabamento metálico. Os créditos e as licenças estão em [ASSET_CREDITS.md](ASSET_CREDITS.md) e no ZIP de download.
+Suite de 24 efeitos de áudio em C++ e JUCE para VST3 Windows x64.
 
-Plugin de efeitos de áudio com 24 presets, interface colorida e processamento estéreo. A versão nativa usa JUCE e C++.
+## Instalação
 
-## Baixar para Windows
+Na execução aprovada de **Build Windows VST3**, descarregue o artefacto NOCTURN-FX-Windows-x64 e extraia o ZIP. Feche a DAW e copie a pasta completa **NOCTURN FX.vst3** para `C:\Program Files\Common Files\VST3`. Abra a DAW e atualize a lista de plugins VST3.
 
-Baixe `NOCTURN-FX-Windows-x64.zip` em [Releases](https://github.com/lendariorafael/nocturn-fx/releases/latest).
+## Interface
 
-1. Extraia o ZIP.
-2. Copie a pasta **NOCTURN FX.vst3** completa para `C:\Program Files\Common Files\VST3`.
-3. Abra sua DAW de 64 bits e faça uma nova varredura de plugins VST3.
-4. Insira NOCTURN FX em uma faixa de áudio.
+A biblioteca permite pesquisar e filtrar por categoria. Cada efeito tem fotografia e miniatura próprias. A visualização mostra a forma de onda de saída. Os controlos incluem mistura, drive, timbre, movimento, saída, bypass e comparação A/B. O vocoder inclui seleção de acorde da portadora. A comparação A/B dura enquanto a janela estiver aberta.
 
-O pacote é para Windows x64. A compilação foi verificada no GitHub Actions. O funcionamento dentro de cada DAW ainda precisa ser testado.
+## Som
 
-## Controles
+Os efeitos de voz usam deslocamento de altura por grãos. O processamento inclui vocoder de 12 bandas, phaser, chorus, delay com realimentação, saturação, redução de resolução e reverberação. Reverse Reverb combina leitura reversa por grãos com reverberação. O caráter final deve ser avaliado por escuta na DAW.
 
-Selecione um preset na biblioteca. Ajuste mistura, drive, timbre, movimento e saída. O botão Bypass permite comparar o áudio original. O vocoder oferece acordes de portadora selecionáveis. Os parâmetros são salvos com a sessão da DAW.
+## Compilação
 
-Os efeitos de voz, formantes e reverberação invertida são implementações aproximadas. A versão inicial não recebe acordes MIDI ao vivo.
-
-## Código e compilação
-
-O código nativo está em `Source/`. `index.html` contém a versão de demonstração para navegador. Para compilar, instale CMake e Visual Studio com desenvolvimento para desktop C++ e execute:
+Requer CMake, Visual Studio C++ e Python com Pillow. Antes de configurar, prepare as fotografias.
 
 ```powershell
+python -m pip install "Pillow>=10,<12"
+python Tools/prepare_artwork.py
 cmake -S . -B build -A x64
-cmake --build build --config Release --target NocturnFX_VST3
+cmake --build build --config Release --target NocturnFX_VST3 NocturnDspTests
+ctest --test-dir build -C Release --output-on-failure
 ```
 
-O projeto baixa JUCE durante a configuração. Consulte os termos de licenciamento do [JUCE](https://juce.com/get-juce/) antes de redistribuir compilações.
-
-## Presets
-
-Telefone antigo, 8-bit, Underwater, rádio vintage, rádio da polícia, cassete, box, megaphone, Walkie-Talkie, Tremolo / Auto-Pan, Deep Voice / Monster, Chipmunk, Robot / Vocoder, Slapback Delay, Wash Out / Riser, Reverse Reverb, Plate Reverb, Guitar Amp, Phaser, Drum Crush, Stereo Chorus, Bass Resonance, Bit Glitch e Large Hall.
+As fotografias são descarregadas apenas na preparação do build e incorporadas no VST3. O plugin funciona sem ligação à internet. Os créditos e licenças encontram-se em [Assets/preset-artwork.json](Assets/preset-artwork.json) e no ficheiro CREDITS.md incluído no ZIP. As fotografias adaptadas mantêm as respetivas licenças. O JUCE é obtido durante a configuração. Consulte os seus termos de licenciamento antes de distribuir.

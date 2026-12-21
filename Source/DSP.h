@@ -1,143 +1,295 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <array>
-#include <vector>
-#include <cmath>
 #include <algorithm>
+#include <cmath>
+#include <vector>
+#include <cstdint>
 
-class NocturnDSP {
-    struct Band {
-        float b0=0,b2=0,a1=0,a2=0,x1=0,x2=0,y1=0,y2=0,env=0,c1=0,c2=0,cy1=0,cy2=0;
-        void setup(double sr, float hz) {
-            float w=float(2.0*juce::MathConstants<double>::pi*hz/sr), alpha=std::sin(w)/5.0f, a0=1+alpha;
-            b0=alpha/a0; b2=-b0; a1=-2*std::cos(w)/a0; a2=(1-alpha)/a0;
-            x1=x2=y1=y2=env=c1=c2=cy1=cy2=0;
+struct FxControls
+{
+    float mix = .78f, drive = .48f, tone = .45f, motion = .20f, gain = 0;
+    int preset = 0, chord = 0;
+    bool bypass = false;
+};
+
+class NocturnDSP
+{
+    static constexpr float pi = 3.14159265359f;
+    struct Delay
+    {
+        std::vector<float> data;
+        int pos = 0, valid = 0;
+        void prepare (int n) { data.assign (static_cast<size_t> (n), 0.f); pos = valid = 0; }
+        void clearHistory() noexcept { valid = 0; }
+        float read (float delay) const noexcept
+        {
+            delay = std::clamp (delay, 1.f, float (data.size()-2));
+            const int d = int (delay);
+            if (d+1 > valid) return 0;
+            int a = pos-d; if (a < 0) a += int (data.size());
+            int b = a-1; if (b < 0) b += int (data.size());
+            const float f = delay-float (d);
+            return data[size_t (a)]*(1-f) + data[size_t (b)]*f;
         }
-        float process(float x, bool carrier) {
-            if(carrier) {
-                float y=b0*x+b2*c2-a1*cy1-a2*cy2;
-                c2=c1; c1=x; cy2=cy1; cy1=y; return y;
-            }
-            float y=b0*x+b2*x2-a1*y1-a2*y2;
-            x2=x1; x1=x; y2=y1; y1=y; return y;
+        void write (float x) noexcept
+        {
+            data[size_t (pos)] = x;
+            if (++pos == int (data.size())) pos = 0;
+            valid = std::min (valid+1, int (data.size())-1);
         }
     };
-    struct Channel {
-        std::vector<float> line;
-        float low=0, high=0, smooth=0;
-        int pos=0;
+    struct Channel
+    {
+        Delay delay;
+        float low = 0, high = 0, envelope = 0, phaseFeedback = 0, bass = 0, swell = 0;
+        std::array<float, 6> allpass {};
+        void clear()
+        {
+            delay.clearHistory(); low = high = envelope = phaseFeedback = bass = swell = 0; allpass.fill (0);
+        }
     };
-    std::array<Channel,2> ch;
-    std::array<Band,8> bands;
-    std::array<double,3> carrierPhase{};
-    juce::Reverb reverb;
-    juce::AudioBuffer<float> wet;
-    double sr=44100, phase=0, grain=0;
-    static constexpr float pi=juce::MathConstants<float>::pi;
-    float read(Channel& c, float delay) {
-        float p=float(c.pos)-std::clamp(delay,1.0f,float(c.line.size()-3));
-        while(p<0) p+=float(c.line.size());
-        int i=int(p); float f=p-i;
-        return c.line[size_t(i)]*(1-f)+c.line[size_t((i+1)%int(c.line.size()))]*f;
-    }
+    struct Band
+    {
+        float b = 0, a1 = 0, a2 = 0, mx1 = 0, mx2 = 0, my1 = 0, my2 = 0;
+        float cx1 = 0, cx2 = 0, cy1 = 0, cy2 = 0, env = 0;
+        void prepare (double sr, float hz)
+        {
+            const float w = 2*pi*std::min (hz, float (sr*.43))/float (sr);
+            const float alpha = std::sin (w)/7.f, a0 = 1+alpha;
+            b = alpha/a0; a1 = -2*std::cos (w)/a0; a2 = (1-alpha)/a0;
+            mx1 = mx2 = my1 = my2 = cx1 = cx2 = cy1 = cy2 = env = 0;
+        }
+        float process (float mod, float carrier, float attack, float release) noexcept
+        {
+            const float m = b*(mod-mx2)-a1*my1-a2*my2;
+            mx2 = mx1; mx1 = mod; my2 = my1; my1 = m;
+            const float e = std::abs (m);
+            env += (e-env)*(e > env ? attack : release);
+            const float c = b*(carrier-cx2)-a1*cy1-a2*cy2;
+            cx2 = cx1; cx1 = carrier; cy2 = cy1; cy1 = c;
+            return c*env;
+        }
+    };
+
 public:
-    void prepare(double rate, int block) {
-        sr=rate; phase=grain=0;
-        for(auto& c:ch) { c=Channel{}; c.line.assign(size_t(sr*4.1)+8,0); }
-        constexpr float hz[8]={180,300,500,800,1250,2000,3200,4800};
-        for(int i=0;i<8;++i) bands[size_t(i)].setup(sr,std::min(hz[i],float(sr*.44)));
-        wet.setSize(2,std::max(1,block)); reverb.setSampleRate(sr); reverb.reset();
+    void prepare (double sampleRate, int)
+    {
+        sr = std::clamp (sampleRate, 8000., 384000.);
+        for (auto& c : channels) { c.delay.prepare (int (sr*2.1)+8); c.clear(); }
+        constexpr float hz[] { 120, 180, 270, 400, 590, 850, 1200, 1700, 2400, 3400, 4700, 6500 };
+        for (size_t i = 0; i < bands.size(); ++i) bands[i].prepare (sr, hz[i]);
+        for (size_t i = 0; i < lpTable.size(); ++i)
+        {
+            const float t = float (i)/float (lpTable.size()-1);
+            const float cutoff = 250.f+std::pow (t,1.55f)*std::min (15000.f,float (sr*.42));
+            lpTable[i] = 1-std::exp (-2*pi*cutoff/float (sr));
+            hpTable[i] = 1-std::exp (-2*pi*(230.f+t*320)/float (sr));
+            downTable[i] = std::pow (2.f,-(.3f+t*1.1f));
+            upTable[i] = std::pow (2.f,.3f+t*1.1f);
+        }
+        phoneHp = 1-std::exp (-2*pi*420/float (sr));
+        reverb.setSampleRate (sr); reverb.reset();
+        phase = grain = 0; carrierPhase.fill (0);
+        active = requested = 0; fade = 1; started = false;
+        smoothing = float (1-std::exp (-1/(sr*.025)));
+        fadeStep = float (1/(sr*.008));
+        attack = float (1-std::exp (-1/(sr*.005)));
+        release = float (1-std::exp (-1/(sr*.045)));
+        noise = 0x1234567u;
     }
-    void reset() {
-        for(auto& c:ch) { std::fill(c.line.begin(),c.line.end(),0); c.low=c.high=c.smooth=0; c.pos=0; }
-        reverb.reset(); phase=grain=0;
+    void reset()
+    {
+        for (auto& c : channels) c.clear();
+        reverb.reset(); phase = grain = 0; carrierPhase.fill (0); started = false;
     }
-    void process(juce::AudioBuffer<float>& b,int id,float drive,float tone,float motion,float mix,float output,int chord) {
-        const int n=b.getNumSamples(), nc=std::min(2,b.getNumChannels());
-        if(!n||!nc) return;
-        if(wet.getNumSamples()<n) wet.setSize(2,n,false,false,true);
-        const float cutoff=250+std::pow(tone,1.55f)*std::min(14000.0f,float(sr*.4));
-        const float lp=1-std::exp(-2*pi*cutoff/float(sr));
-        const float hp=1-std::exp(-2*pi*(id==0?480.0f:350.0f+motion*300)/float(sr));
-        const float sat=1+drive*6;
-        const bool space=(id==2||id==14||id==15||id==16||id==23);
-        const int roots[5][3]={{48,51,55},{48,52,55},{50,53,57},{53,56,60},{55,59,62}};
-        const float freq[3]={float(440*std::pow(2.0,(roots[std::clamp(chord,0,4)][0]-69)/12.0)),float(440*std::pow(2.0,(roots[std::clamp(chord,0,4)][1]-69)/12.0)),float(440*std::pow(2.0,(roots[std::clamp(chord,0,4)][2]-69)/12.0))};
-        for(int s=0;s<n;++s) {
-            float lfo=float(std::sin(phase)), carrier=0;
-            if(id==12) {
-                float mono=0; for(int k=0;k<nc;++k) mono+=b.getSample(k,s)/nc;
-                for(int k=0;k<3;++k) { carrier+=float(2*carrierPhase[size_t(k)]-1)/3; carrierPhase[size_t(k)]+=freq[k]/sr; carrierPhase[size_t(k)]-=std::floor(carrierPhase[size_t(k)]); }
-                float v=0;
-                for(auto& band:bands) { float m=band.process(mono,false); band.env+=0.004f*(std::abs(m)-band.env); v+=band.process(carrier,true)*band.env*9; }
-                carrier=v;
-            }
-            for(int k=0;k<nc;++k) {
-                auto& c=ch[size_t(k)]; float x=b.getSample(k,s), y=x;
-                c.low+=lp*(x-c.low); c.high+=hp*(x-c.high);
-                float band=x-c.high;
-                c.line[size_t(c.pos)]=x;
-                switch(id) {
-                    case 0: y=std::tanh(band*sat*2)*0.65f; break;
-                    case 1: {float steps=std::max(3.0f,256.0f/(1+drive*55)); y=std::round(c.low*steps)/steps; break;}
-                    case 2: y=c.low*(0.75f+0.25f*lfo); break;
-                    case 3: case 4: case 7: case 8: {
-                        float noise=float(std::sin(phase*173.0)*std::sin(phase*251.0))*0.008f*motion;
-                        y=std::tanh((band-c.low*0.15f)*sat*(id==7?2.0f:1.2f))+noise;
-                        break;
-                    }
-                    case 5: y=std::tanh(c.low*sat)*0.75f+read(c, float(sr*(0.009+0.003*motion*lfo)))*0.25f; break;
-                    case 6: y=std::tanh((c.high-c.low)*sat*1.5f); break;
-                    case 9: {
-                        float pan=nc==2?(k==0?1-lfo*motion*.7f:1+lfo*motion*.7f):1;
-                        y=x*(1-motion*.7f+motion*.7f*lfo)*pan; break;
-                    }
-                    case 10: case 11: {
-                        float ratio=std::pow(2.0f, (id==10?-1.0f:1.0f)*(.3f+motion*1.7f));
-                        float p=float(grain), q=p+.5f; if(q>=1)q-=1;
-                        float w=std::pow(std::sin(pi*p),2), z=std::pow(std::sin(pi*q),2);
-                        y=read(c,float(sr)*(.025f+.07f*p))*w+read(c,float(sr)*(.025f+.07f*q))*z;
-                        y=std::tanh(y*(1+drive*0.5f)); (void)ratio; break;
-                    }
-                    case 12: y=carrier; break;
-                    case 13: y=read(c,float(sr)*(.045f+motion*.14f)); break;
-                    case 14: y=c.low*(.65f+.35f*lfo); break;
-                    case 15: {
-                        float p=float(grain),q=p+.5f;if(q>=1)q-=1;
-                        y=read(c,float(sr)*(.02f+.35f*p))*std::pow(std::sin(pi*p),2)
-                         +read(c,float(sr)*(.02f+.35f*q))*std::pow(std::sin(pi*q),2); break;
-                    }
-                    case 16: case 23: y=c.low; break;
-                    case 17: y=std::tanh((x-c.high*.45f)*sat*2); y=(y+c.low)*.5f; break;
-                    case 18: y=x-0.7f*read(c,float(sr)*(.001f+.003f*(lfo+1)*.5f)); break;
-                    case 19: y=std::tanh(x*sat*2); break;
-                    case 20: y=.5f*x+.5f*read(c,float(sr)*(.018f+.004f*motion*lfo*(k==0?1:-1))); break;
-                    case 21: y=x+drive*c.low*.8f; break;
-                    case 22: {float steps=std::max(3.0f,40.0f*(1-drive)); y=std::round(x*steps)/steps*(lfo>-.4f?1.0f:.15f); break;}
-                    default: break;
+
+    void process (juce::AudioBuffer<float>& buffer, const FxControls& controls)
+    {
+        const int n = buffer.getNumSamples(), nc = std::min (2, buffer.getNumChannels());
+        if (n == 0 || nc == 0 || channels[0].delay.data.empty()) return;
+        requested = std::clamp (controls.preset, 0, 23);
+        if (! started)
+        {
+            active = requested; fade = 1; started = true;
+            mix = controls.mix; drive = controls.drive; tone = controls.tone; motion = controls.motion;
+            gain = juce::Decibels::decibelsToGain (controls.gain); enabled = controls.bypass ? 0.f : 1.f;
+            configureReverb (controls);
+        }
+
+        constexpr int roots[5][3] { {48,51,55}, {48,52,55}, {50,53,57}, {53,56,60}, {55,59,62} };
+        std::array<double, 3> freq {};
+        for (int k = 0; k < 3; ++k)
+            freq[size_t (k)] = 440*std::pow (2., (roots[std::clamp (controls.chord,0,4)][k]-69)/12.);
+        const float targetGain = juce::Decibels::decibelsToGain (controls.gain);
+        auto* left = buffer.getWritePointer (0);
+        auto* right = nc == 2 ? buffer.getWritePointer (1) : nullptr;
+        for (int i = 0; i < n; ++i)
+        {
+            mix += smoothing*(std::clamp (controls.mix,0.f,1.f)-mix);
+            drive += smoothing*(std::clamp (controls.drive,0.f,1.f)-drive);
+            tone += smoothing*(std::clamp (controls.tone,0.f,1.f)-tone);
+            motion += smoothing*(std::clamp (controls.motion,0.f,1.f)-motion);
+            gain += smoothing*(targetGain-gain);
+            enabled += smoothing*((controls.bypass ? 0.f : 1.f)-enabled);
+            if (active != requested)
+            {
+                fade = std::max (0.f, fade-fadeStep);
+                if (fade <= 0)
+                {
+                    active = requested;
+                    for (auto& c : channels) c.clear();
+                    reverb.reset(); grain = 0;
+                    configureReverb (controls);
                 }
-                wet.setSample(k,s,y);
-                c.pos=(c.pos+1)%int(c.line.size());
             }
-            if(id==10||id==11) {
-                double ratio=std::pow(2.0,(id==10?-1.0:1.0)*(.3+motion*1.7));
-                grain+=(1-ratio)/(sr*.07);
-            } else if(id==15) grain+=2/(sr*.35);
-            grain-=std::floor(grain);
-            phase+=2*juce::MathConstants<double>::pi*(.25+motion*5)/sr;
-            if(phase>2*juce::MathConstants<double>::pi)phase-=2*juce::MathConstants<double>::pi;
+            else fade = std::min (1.f, fade+fadeStep);
+
+            const float xL = left[i], xR = right != nullptr ? right[i] : xL;
+            const float lfo = float (std::sin (phase));
+            const float lfoR = float (std::sin (phase+1.57079632679));
+            const float lp = lookup (lpTable, tone);
+            const float hp = active == 0 ? phoneHp : lookup (hpTable, motion);
+            float voc = 0;
+            if (active == 12)
+            {
+                float carrier = 0;
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    const double p = carrierPhase[k];
+                    carrier += float (2*p-1); // saw carrier
+                    carrierPhase[k] += freq[k]/sr;
+                    carrierPhase[k] -= std::floor (carrierPhase[k]);
+                }
+                carrier /= 3;
+                for (auto& band : bands) voc += band.process ((xL+xR)*.5f, carrier, attack, release);
+                voc = std::tanh (voc*(12+drive*14));
+            }
+            float l = channel (channels[0], xL, 0, lfo, lfoR, lp, hp, voc);
+            float r = channel (channels[1], xR, 1, lfoR, lfo, lp, hp, voc);
+            if (active == 14 || active == 15 || active == 16 || active == 23)
+                reverb.processStereo (&l, &r, 1);
+            const float m = mix*enabled*fade, out = 1+(gain-1)*enabled;
+            left[i] = ((1-m)*xL + m*l)*out;
+            if (right != nullptr) right[i] = ((1-m)*xR + m*r)*out;
+            else left[i] = ((1-m)*xL + m*(l+r)*.5f)*out;
+
+            if (active == 10 || active == 11)
+            {
+                const double ratio = lookup (active == 10 ? downTable : upTable, motion);
+                grain += (1-ratio)/(sr*.070);
+            }
+            else if (active == 15) grain += 1/(sr*.18);
+            grain -= std::floor (grain);
+            phase += 2*double (pi)*(.25+motion*5)/sr;
+            if (phase >= 2*double (pi)) phase -= 2*double (pi);
         }
-        if(space && nc==2) {
-            juce::Reverb::Parameters p; p.roomSize=(id==23?.95f:.65f+motion*.3f);
-            p.damping=1-tone*.75f;p.wetLevel=1;p.dryLevel=0;p.width=1;p.freezeMode=0;
-            reverb.setParameters(p); reverb.processStereo(wet.getWritePointer(0),wet.getWritePointer(1),n);
-        } else if(space && nc==1) {
-            juce::Reverb::Parameters p; p.roomSize=.8f;p.damping=.4f;p.wetLevel=1;p.dryLevel=0;
-            reverb.setParameters(p);reverb.processMono(wet.getWritePointer(0),n);
-        }
-        for(int k=0;k<nc;++k)for(int s=0;s<n;++s) {
-            float dry=b.getSample(k,s);
-            b.setSample(k,s,(dry*(1-mix)+wet.getSample(k,s)*mix)*output);
-        }
+        configureReverb (controls);
     }
+
+private:
+    static float lookup (const std::array<float, 1024>& table, float value) noexcept
+    {
+        const float index = std::clamp (value, 0.f, 1.f)*1023;
+        const auto i = static_cast<size_t> (index);
+        const auto j = std::min (i+1, table.size()-1);
+        return table[i] + (table[j]-table[i])*(index-float (i));
+    }
+    void configureReverb (const FxControls& controls)
+    {
+        juce::Reverb::Parameters p;
+        p.roomSize = active == 16 ? .68f : active == 23 ? .94f : .87f;
+        p.damping = 1-controls.tone*.75f;
+        p.wetLevel = 1; p.dryLevel = 0; p.width = 1; p.freezeMode = 0;
+        reverb.setParameters (p);
+    }
+    float channel (Channel& c, float x, int side, float lfo, float other, float lp, float hp, float voc)
+    {
+        c.low += lp*(x-c.low); c.high += hp*(x-c.high);
+        c.envelope += (std::abs (x)-c.envelope)*attack;
+        c.bass += .025f*(x-c.bass);
+        const float band = x-c.high;
+        const float sat = 1+drive*6;
+        float y = x, stored = x;
+        switch (active)
+        {
+            case 0: y = .70f*std::tanh ((c.low-c.high)*sat*1.8f); break;
+            case 1:
+            {
+                const float steps = std::max (3.f, 256.f/(1+drive*55));
+                y = std::round (c.low*steps)/steps; break;
+            }
+            case 2: y = c.low*(.78f+.22f*lfo); break;
+            case 3: case 4: case 7: case 8:
+            {
+                noise ^= noise << 13; noise ^= noise >> 17; noise ^= noise << 5;
+                const float hiss = (float (noise & 65535u)/32767.5f-1)*.012f*motion
+                                   *std::min (1.f,c.envelope*20);
+                const float colour = active == 4 ? 1.6f : active == 7 ? 2.2f : 1.f;
+                y = .8f*std::tanh ((c.low-c.high)*sat*colour)+hiss; break;
+            }
+            case 5: y = .78f*std::tanh (c.low*sat)+.22f*c.delay.read (float (sr)*(.009f+.003f*motion*lfo)); break;
+            case 6: y = .8f*std::tanh ((c.high-c.low)*sat*1.5f); break;
+            case 9:
+            {
+                const float pan = side == 0 ? lfo : -other;
+                y = x*(1-.35f*motion+.35f*motion*pan); break;
+            }
+            case 10: case 11: case 15:
+            {
+                float p = float (grain), q = p+.5f; if (q >= 1) q -= 1;
+                const float span = float (sr)*(active == 15 ? .18f : .07f);
+                const float base = float (sr)*.015f;
+                const float mult = active == 15 ? 2.f : 1.f;
+                const float sw = std::sin (pi*p), sz = std::sin (pi*q);
+                const float w = sw*sw, z = sz*sz;
+                y = c.delay.read (base+mult*span*p)*w+c.delay.read (base+mult*span*q)*z;
+                break;
+            }
+            case 12: y = voc; break;
+            case 13:
+            {
+                y = c.delay.read (float (sr)*(.045f+motion*.35f));
+                stored = x+y*(.12f+drive*.48f); break;
+            }
+            case 14:
+                c.swell += (std::min (1.f,c.envelope*14)-c.swell)*(attack*.025f);
+                y = c.low*c.swell*(.75f+.25f*lfo); break;
+            case 16: case 23: y = x; break;
+            case 17:
+                y = std::tanh ((x-c.high*.45f)*sat*1.6f)*.65f+c.low*.35f; break;
+            case 18:
+            {
+                float v = x+c.phaseFeedback*(.12f+.5f*drive);
+                const float a = std::clamp (.48f+.38f*motion*lfo,.05f,.93f);
+                for (auto& z : c.allpass) { const float t = -a*v+z; z = v+a*t; v = t; }
+                c.phaseFeedback = v; y = .5f*(x+v); break;
+            }
+            case 19: y = std::tanh (x*sat*2)/std::tanh (sat*2); break;
+            case 20:
+                y = .55f*x+.45f*c.delay.read (float (sr)*(.018f+.005f*motion*lfo)); break;
+            case 21: y = x+drive*c.bass*1.2f; break;
+            case 22:
+            {
+                const float steps = std::max (3.f, 48.f*(1-drive));
+                y = std::round (x*steps)/steps*(lfo > -.4f ? 1.f : .12f); break;
+            }
+            default: break;
+        }
+        c.delay.write (stored);
+        return y;
+    }
+
+    double sr = 44100, phase = 0, grain = 0;
+    std::array<double, 3> carrierPhase {};
+    std::array<float, 1024> lpTable {}, hpTable {}, downTable {}, upTable {};
+    float phoneHp = 0;
+    std::array<Channel, 2> channels;
+    std::array<Band, 12> bands;
+    juce::Reverb reverb;
+    uint32_t noise = 1;
+    int active = 0, requested = 0;
+    float smoothing = .001f, fadeStep = .001f, attack = .001f, release = .001f;
+    float fade = 1, mix = 0, drive = 0, tone = 0, motion = 0, gain = 1, enabled = 1;
+    bool started = false;
 };

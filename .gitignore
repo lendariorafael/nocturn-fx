@@ -1,0 +1,4 @@
+build/
+Assets/Generated/
+__pycache__/
+*.zip
